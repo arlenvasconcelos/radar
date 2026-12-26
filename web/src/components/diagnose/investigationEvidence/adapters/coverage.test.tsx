@@ -162,6 +162,53 @@ describe("ranking card (top_resources)", () => {
     );
   });
 
+  it("shows a node ranking's sorted figure, marks lower bounds, and counts nodes without usage", () => {
+    const projection = project([
+      tool(
+        "top-nodes",
+        "top_resources",
+        {
+          kind: "nodes",
+          sort: "cpu_requested",
+          metricsAvailable: true,
+          certainty: "lower_bound",
+          noMetrics: 1,
+          items: [
+            { kind: "Node", name: "busy", cpuMilli: 900, memoryMi: 4000, cpuRequestMilli: 2500, memoryRequestMi: 1024 },
+            { kind: "Node", name: "quiet", cpuRequestMilli: 600, memoryRequestMi: 640 },
+          ],
+        },
+        { summary: JSON.stringify({ kind: "nodes", sort: "cpu_requested" }) },
+      ),
+      tool(
+        "top-usage",
+        "top_resources",
+        {
+          kind: "nodes",
+          sort: "memory",
+          metricsAvailable: true,
+          certainty: "exact",
+          items: [
+            { kind: "Node", name: "busy", cpuMilli: 900, memoryMi: 4000, cpuLimitsMilli: 9000, memoryLimitsMi: 20000 },
+            { kind: "Node", name: "quiet", cpuLimitsMilli: 100 },
+          ],
+        },
+        { summary: JSON.stringify({ kind: "nodes", sort: "memory" }) },
+      ),
+    ]);
+    const [requested, usage] = groupsOf(projection.groups, "ranking");
+    if (requested.latest.data.type !== "ranking" || usage.latest.data.type !== "ranking") throw new Error("expected rankings");
+    expect(requested.latest.data.rows.map((row) => [row.name, row.cpu, row.memory])).toEqual([
+      ["busy", "≥2500m", "≥1024Mi"],
+      ["quiet", "≥600m", "≥640Mi"],
+    ]);
+    expect(requested.latest.summary).toBe("2 ranked · cluster-wide · 1 node without usage metrics · figures are lower bounds");
+    expect(usage.latest.data.rows.map((row) => [row.name, row.cpu, row.memory, row.cpuLimit])).toEqual([
+      ["busy", "900m", "4000Mi", undefined],
+      ["quiet", "–", "–", undefined],
+    ]);
+  });
+
   it("records a limit, not a card, when live metrics were unavailable", () => {
     const projection = project([
       tool("top", "top_resources", {

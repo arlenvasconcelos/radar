@@ -39,6 +39,15 @@ export function adaptTopResources(
     );
     return;
   }
+  // A node ranking can be sorted by requests or summed limits; its rows then
+  // show that figure, so the order matches what the card shows. "≥" marks a
+  // lower bound, and "–" a node without a usage sample.
+  const nodeFigure =
+    value.kind === "nodes" ? nodeSortFields(value.sort) : undefined;
+  const atLeast =
+    value.certainty === "lower_bound" && nodeFigure?.sum ? "≥" : "";
+  const shown = (n: unknown, unit: "m" | "Mi") =>
+    typeof n === "number" ? `${atLeast}${n}${unit}` : "–";
   const raw = Array.isArray(value.items)
     ? value.items
     : Array.isArray(value.workloads)
@@ -76,8 +85,12 @@ export function adaptTopResources(
         namespace,
         name: item.name,
         ...(owner ? { owner } : {}),
-        cpu: quantity(item.cpuMilli, "m"),
-        memory: quantity(item.memoryMi, "Mi"),
+        cpu: nodeFigure
+          ? shown(item[nodeFigure.cpu], "m")
+          : quantity(item.cpuMilli, "m"),
+        memory: nodeFigure
+          ? shown(item[nodeFigure.memory], "Mi")
+          : quantity(item.memoryMi, "Mi"),
         ...(typeof item.cpuLimitMilli === "number" && item.cpuLimitMilli > 0
           ? { cpuLimit: quantity(item.cpuLimitMilli, "m") }
           : {}),
@@ -122,6 +135,12 @@ export function adaptTopResources(
     typeof value.skippedNoMetrics === "number" && value.skippedNoMetrics > 0
       ? value.skippedNoMetrics
       : 0;
+  // Nodes without a metrics sample stay in a node ranking (older Radars
+  // skipped them instead).
+  const noMetrics =
+    typeof value.noMetrics === "number" && value.noMetrics > 0
+      ? value.noMetrics
+      : 0;
   builder.observe(`ranking:${value.kind}:${sort}:${scope}`, "ranking", source, {
     tier: evidenceTierForRelevance("context", relevance),
     relevance,
@@ -139,9 +158,29 @@ export function adaptTopResources(
       skipped > 0
         ? `${skipped} ${value.kind === "nodes" ? (skipped === 1 ? "node" : "nodes") : skipped === 1 ? "pod" : "pods"} omitted: no metrics`
         : undefined,
+      noMetrics > 0
+        ? `${noMetrics} ${noMetrics === 1 ? "node" : "nodes"} without usage metrics`
+        : undefined,
+      atLeast ? "figures are lower bounds" : undefined,
     ]
       .filter(Boolean)
       .join(" · "),
     data: { type: "ranking", kind: value.kind, sort, rows, scope },
   });
+}
+
+// The row fields that hold a node ranking's sorted figure: usage for cpu and
+// memory, the Pods' requests or summed limits for the other sorts.
+function nodeSortFields(sort: unknown): {
+  cpu: string;
+  memory: string;
+  sum: boolean;
+} {
+  if (typeof sort === "string" && sort.endsWith("_requested")) {
+    return { cpu: "cpuRequestMilli", memory: "memoryRequestMi", sum: true };
+  }
+  if (typeof sort === "string" && sort.endsWith("_limits")) {
+    return { cpu: "cpuLimitsMilli", memory: "memoryLimitsMi", sum: true };
+  }
+  return { cpu: "cpuMilli", memory: "memoryMi", sum: false };
 }
