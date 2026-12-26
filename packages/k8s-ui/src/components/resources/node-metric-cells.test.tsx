@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { NodePodSumCoverage, TopNodeMetrics } from '../../types'
-import { NodePodsCell, NodeRequestedCell, NodeUsageCell, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
+import { NodeLimitsCell, NodePodsCell, NodeRequestedCell, NodeUsageCell, nodeLimitsLabel, nodeLimitsSortValue, nodePodsSortValue, nodeRequestedLabel, nodeRequestedSortValue, nodeRequestsMark, nodeUsageLabel, nodeUsageSortValue, readNode, type NodeMetricsState } from './node-metric-cells'
 
 const metrics: TopNodeMetrics = { name: 'n1', cpu: 1e9, memory: 1, podCount: 12, cpuRequest: 3e9, memoryRequest: 1, cpuAllocatable: 4e9, memoryAllocatable: 4 }
 const sums = (certainty: NodePodSumCoverage['certainty']): NodePodSumCoverage => ({
@@ -191,5 +191,76 @@ describe('Pods cell', () => {
   it('sorts an unknown count below a real zero', () => {
     expect(nodePodsSortValue(withoutPods)).toBeLessThan(nodePodsSortValue({ ...metrics, podCount: 0 }))
     expect(nodePodsSortValue(undefined)).toBeLessThan(0)
+  })
+})
+
+describe('limits column', () => {
+  const limited: TopNodeMetrics = { ...metrics, cpuLimit: 10e9, memoryLimit: 1, cpuUnlimitedPods: 3, memoryUnlimitedPods: 0 }
+  const withLimits = (state: NodeMetricsState): NodeMetricsState => ({ ...state, limits: true })
+  const limits = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => renderToStaticMarkup(<NodeLimitsCell label="CPU" reading={read(m, withLimits(state))} format={format} />)
+
+  it('shows the share and amount when exact, over 100% without any warning', () => {
+    const html = limits(limited, exact)
+    expect(html).toContain('250%')
+    expect(html).toContain('10000m')
+    expect(html).toContain('>3 no limit</span>')
+    expect(html).toContain('3 Pods have no limit.')
+    expect(html).toContain('not a cap on the node')
+    expect(html).not.toMatch(/red|amber|orange|warning|danger|alert|unhealthy|degraded/)
+  })
+
+  it('shows a lower bound with ≥ and no share, and None visible for zero', () => {
+    const html = limits(limited, partial)
+    expect(html).toContain('at least 10000m')
+    expect(html).toContain('At least 3 Pods have no limit.')
+    expect(html).not.toContain('250%')
+    const none = limits({ ...limited, cpuLimit: 0 }, partial)
+    expect(none).toContain('>None visible</span>')
+    expect(none).toContain('>3 no limit</span>')
+    expect(none).not.toMatch(/≥|0m/)
+  })
+
+  it('shows ? with the reason when limits are unknown', () => {
+    const html = limits({ ...withoutPods, cpuLimit: undefined }, unknown)
+    expect(html).toContain('CPU limits: unavailable.')
+    expect(html).toContain('permissions')
+    expect(html).not.toMatch(/\b0(m|%)/)
+  })
+
+  it('leaves the note out when every Pod has a limit', () => {
+    expect(limits({ ...limited, cpuUnlimitedPods: 0 }, exact)).not.toContain('no limit')
+  })
+
+  it('shows nothing for a Radar that does not report limits', () => {
+    const reading = read(limited, exact)
+    expect(reading.limits).toBeUndefined()
+    expect(renderToStaticMarkup(<NodeLimitsCell label="CPU" reading={reading} format={format} />)).toBe('<span class="text-sm text-theme-text-tertiary">-</span>')
+    expect(usage(limited, exact)).not.toContain('Limits')
+  })
+
+  it('reads an older payload with requests and no limits as unknown, never zero', () => {
+    const html = limits(metrics, exact)
+    expect(html).toContain('CPU limits: unavailable.')
+    expect(html).not.toMatch(/\b0(m|%)/)
+  })
+
+  it('sorts exact values by share, bounds by amount, and unknown below zero', () => {
+    const small = { ...limited, cpuLimit: 2e9, cpuAllocatable: 1e9 }
+    const sort = (m: TopNodeMetrics | undefined, state: NodeMetricsState) => nodeLimitsSortValue(read(m, withLimits(state)))
+    expect(sort(small, exact)).toBeGreaterThan(sort({ ...limited, cpuLimit: 6e9 }, exact))
+    expect(sort(small, partial)).toBeLessThan(sort({ ...limited, cpuLimit: 6e9 }, partial))
+    expect(sort({ ...withoutPods, cpuLimit: undefined }, unknown)).toBeLessThan(sort({ ...limited, cpuLimit: 0 }, exact))
+  })
+
+  it('measures the figure line only; the note is a second line that never widens the column', () => {
+    expect(nodeLimitsLabel(read(limited, withLimits(exact)), format)).toEqual({ usage: '250%', tag: '10000m' })
+    expect(nodeLimitsLabel(read(limited, withLimits(partial)), format)).toEqual({ usage: '≥  10000m', tag: '' })
+  })
+
+  it('adds limits and Pods without a limit to the usage bar tooltip, with no line on the bar for them', () => {
+    const html = renderToStaticMarkup(<NodeUsageCell label="CPU" reading={read(limited, withLimits(exact))} format={format} />)
+    expect(html).toContain('Requested by Pods: 3000m (75%). Limits: 10000m (250%). Allocatable: 4000m. 3 Pods have no limit.')
+    expect(html).toContain('data-marker-percent="75"')
+    expect(html.match(/data-marker-percent/g)).toHaveLength(1)
   })
 })
